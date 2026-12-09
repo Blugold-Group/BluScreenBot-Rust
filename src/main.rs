@@ -1,5 +1,6 @@
 mod db;
 mod roles;
+mod truthnuke;
 mod webhook;
 
 use poise::serenity_prelude as serenity;
@@ -205,6 +206,8 @@ async fn main() {
                 adminrole(),
                 roles::reactrole(),
                 roles::keep(),
+                truthnuke::truthnuke(),
+                truthnuke::truthnuke_gifs(),
                 webhook::webhook(),
             ],
             event_handler: |fw, event| {
