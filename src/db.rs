@@ -49,7 +49,11 @@ impl Db {
                 panel_id INTEGER NOT NULL, PRIMARY KEY(guild_id, user_id));
              CREATE TABLE IF NOT EXISTS review_roles(
                 guild_id INTEGER, user_id INTEGER, role_id INTEGER,
-                PRIMARY KEY(guild_id, user_id, role_id));",
+                PRIMARY KEY(guild_id, user_id, role_id));
+             CREATE TABLE IF NOT EXISTS truthnuke_gifs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL, url TEXT NOT NULL,
+                UNIQUE(guild_id, url));",
         )?;
         // One-time migration from per-role review rows, so open requests survive the upgrade.
         // Errors only when there's nothing to migrate (table already gone), so ignore them.
@@ -364,6 +368,60 @@ impl Db {
         stmt.query_map([s(guild)], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
             .collect()
     }
+
+    // --- truthnuke gifs ---
+
+    /// Returns the new GIF's id, or `None` if that URL is already stored for the guild.
+    pub fn add_truthnuke_gif(&self, guild: u64, url: &str) -> Result<Option<i64>> {
+        self.conn()
+            .query_row(
+                "INSERT OR IGNORE INTO truthnuke_gifs (guild_id, url) VALUES (?1, ?2) RETURNING id",
+                params![s(guild), url],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// Remove a GIF by id, returning its URL if it existed in this guild.
+    pub fn remove_truthnuke_gif_by_id(&self, guild: u64, id: i64) -> Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "DELETE FROM truthnuke_gifs WHERE guild_id = ?1 AND id = ?2 RETURNING url",
+                params![s(guild), id],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// Remove a GIF by URL, returning its id if it existed in this guild.
+    pub fn remove_truthnuke_gif_by_url(&self, guild: u64, url: &str) -> Result<Option<i64>> {
+        self.conn()
+            .query_row(
+                "DELETE FROM truthnuke_gifs WHERE guild_id = ?1 AND url = ?2 RETURNING id",
+                params![s(guild), url],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// (id, url) for a guild, oldest first.
+    pub fn list_truthnuke_gifs(&self, guild: u64) -> Result<Vec<(i64, String)>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT id, url FROM truthnuke_gifs WHERE guild_id = ?1 ORDER BY id")?;
+        stmt.query_map([s(guild)], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    pub fn random_truthnuke_gif(&self, guild: u64) -> Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT url FROM truthnuke_gifs WHERE guild_id = ?1 ORDER BY RANDOM() LIMIT 1",
+                [s(guild)],
+                |r| r.get(0),
+            )
+            .optional()
+    }
 }
 
 #[cfg(test)]
@@ -454,5 +512,50 @@ mod tests {
         assert_eq!(db.pending_deletions().unwrap(), vec![(7, 1000, true)]);
         assert!(db.cancel_deletion(7).unwrap());
         assert!(!db.cancel_deletion(7).unwrap());
+
+        assert_eq!(db.random_truthnuke_gif(1).unwrap(), None);
+        assert!(db.list_truthnuke_gifs(1).unwrap().is_empty());
+        let id1 = db
+            .add_truthnuke_gif(1, "https://tenor.com/view/one-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db.add_truthnuke_gif(1, "https://tenor.com/view/one-1")
+                .unwrap(),
+            None
+        ); // duplicate in same guild
+        let id2 = db
+            .add_truthnuke_gif(1, "https://tenor.com/view/two-2")
+            .unwrap()
+            .unwrap();
+        assert!(id2 > id1);
+        let other = db
+            .add_truthnuke_gif(2, "https://tenor.com/view/one-1")
+            .unwrap()
+            .unwrap(); // separate guild
+        assert_eq!(
+            db.list_truthnuke_gifs(1).unwrap(),
+            vec![
+                (id1, "https://tenor.com/view/one-1".into()),
+                (id2, "https://tenor.com/view/two-2".into()),
+            ]
+        );
+        let picked = db.random_truthnuke_gif(1).unwrap().unwrap();
+        assert!(
+            picked == "https://tenor.com/view/one-1" || picked == "https://tenor.com/view/two-2"
+        );
+        assert_eq!(db.remove_truthnuke_gif_by_id(1, other).unwrap(), None); // wrong guild
+        assert_eq!(
+            db.remove_truthnuke_gif_by_id(1, id1).unwrap(),
+            Some("https://tenor.com/view/one-1".into())
+        );
+        assert_eq!(db.remove_truthnuke_gif_by_id(1, id1).unwrap(), None);
+        assert_eq!(
+            db.remove_truthnuke_gif_by_url(1, "https://tenor.com/view/two-2")
+                .unwrap(),
+            Some(id2)
+        );
+        assert_eq!(db.random_truthnuke_gif(1).unwrap(), None);
+        assert_eq!(db.list_truthnuke_gifs(2).unwrap().len(), 1);
     }
 }

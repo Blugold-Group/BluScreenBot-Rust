@@ -1,6 +1,6 @@
 # BluScreenbot
 
-Club Discord bot: reaction roles (with optional admin review) and editable webhook messages.
+Club Discord bot: reaction roles (with optional admin review), editable webhook messages, and `/truthnuke` GIFs.
 
 ## Run
 
@@ -20,9 +20,12 @@ cargo run --release
    Mention @everyone/@here/All Roles (or make each ping role mentionable).
 3. Drag the bot's role **above** every role it should hand out.
 
-## Commands (all admin-only)
+## Commands
 
-Admins = Discord Administrators + roles added with `/adminrole add`.
+Anyone:
+- `/truthnuke`: posts a random GIF from the server's saved truthnuke GIFs.
+
+Admin-only (Admins = Discord Administrators + roles added with `/adminrole add`):
 
 - `/adminrole add|remove|list`
 - `/reactrole panel channel`: opens an editor and posts a role-picker embed. Its "Roles"
@@ -31,6 +34,10 @@ Admins = Discord Administrators + roles added with `/adminrole add`.
 - `/reactrole add message emoji role review [ping_role]`: `review:true` opens a private
   thread with the user, pings `ping_role`, and shows Approve/Deny buttons.
 - `/reactrole remove message emoji`, `/reactrole list`
+- `/truthnuke-gifs add url`: adds a GIF URL (e.g. a Tenor, Giphy, or direct `.gif` link) to
+  the server's `/truthnuke` pool and prints its `#id`.
+- `/truthnuke-gifs list`: lists every saved GIF with its `#id` and link (only visible to you).
+- `/truthnuke-gifs remove gif`: removes a saved GIF by its `#id` (e.g. `#3` or `3`) or by URL.
 - `/webhook post name channel [username] [avatar_url]`: opens an editor, posts an embed via webhook.
 - `/webhook edit name`: opens the editor prefilled; updates the same message.
 - `/webhook list`, `/webhook delete name`

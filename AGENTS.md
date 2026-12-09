@@ -9,6 +9,7 @@ Discord bot for a university club server, written in Rust: reaction roles with o
 
 ## Layout
 - `src/main.rs`: config loading (`.env`), the `Data` struct, the admin check (`is_admin` / `member_is_admin`), `/adminrole`, event dispatch, error handling, the shared `EmbedModal` editor and `EMBED_COLOR`.
+- `src/truthnuke.rs`: `/truthnuke` (public) and `/truthnuke-gifs` (add, remove, list; admin-only).
 - `src/roles.rs`: `/reactrole` (panel, editpanel, add, remove, list), reaction add/remove handling, review threads and their buttons, `/keep`, and the review-thread cleanup loop.
 - `src/webhook.rs`: `/webhook` (post, edit, list, delete).
 - `src/db.rs`: the schema (`CREATE TABLE IF NOT EXISTS` in `Db::open`) and every query. SQL lives only here.
