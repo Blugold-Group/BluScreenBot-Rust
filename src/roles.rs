@@ -146,7 +146,7 @@ fn review_panel(
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("panel", "add", "remove", "list"),
+    subcommands("panel", "editpanel", "add", "remove", "list"),
     subcommand_required
 )]
 pub async fn reactrole(_: Context<'_>) -> Result<(), Error> {
@@ -174,6 +174,24 @@ async fn panel(
         format!("Posted {link}\nNow run `/reactrole add` with `message:{link}` for each role."),
     )
     .await
+}
+
+/// Edit a role-picker panel's title and text (opens an editor)
+#[poise::command(slash_command, guild_only, check = "is_admin")]
+async fn editpanel(
+    ctx: Context<'_>,
+    #[description = "Panel message link (or ID if in this channel)"] mut message: serenity::Message,
+) -> Result<(), Error> {
+    if message.author.id != ctx.cache().current_user().id || message.embeds.is_empty() {
+        return reply(ctx, "That isn't a role panel posted by this bot.").await;
+    }
+    let Some(form) = EmbedModal::ask(ctx, Some(EmbedModal::from_message(&message))).await? else {
+        return Ok(());
+    };
+    let roles = ctx.data().db.message_roles(message.id.get())?;
+    let embed = form.to_embed().field("Roles", roles_field(&roles), false);
+    message.edit(ctx, EditMessage::new().embed(embed)).await?;
+    reply(ctx, format!("Updated {}", message.link())).await
 }
 
 /// Give a role when someone reacts to a message with an emoji
