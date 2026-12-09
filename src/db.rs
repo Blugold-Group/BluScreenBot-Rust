@@ -141,6 +141,14 @@ impl Db {
             .optional()
     }
 
+    /// Drop every reaction role on a message; returns how many there were.
+    pub fn remove_message_roles(&self, message: u64) -> Result<usize> {
+        self.conn().execute(
+            "DELETE FROM reaction_roles WHERE message_id = ?1",
+            [s(message)],
+        )
+    }
+
     pub fn remove_reaction_role(&self, message: u64, emoji: &str) -> Result<bool> {
         Ok(self.conn().execute(
             "DELETE FROM reaction_roles WHERE message_id = ?1 AND emoji = ?2",
@@ -473,6 +481,12 @@ mod tests {
             vec![("<:uwec:123>".into(), 9, true)]
         );
         assert!(db.remove_reaction_role(3, "123").unwrap());
+        db.set_reaction_role(1, 2, 4, "x", "x", 9, false, None)
+            .unwrap();
+        db.set_reaction_role(1, 2, 4, "y", "y", 8, false, None)
+            .unwrap();
+        assert_eq!(db.remove_message_roles(4).unwrap(), 2);
+        assert!(db.message_roles(4).unwrap().is_empty());
 
         db.set_webhook_message(1, "rules", 2, "https://x", 4)
             .unwrap();

@@ -10,7 +10,7 @@ Discord bot for a university club server, written in Rust: reaction roles with o
 ## Layout
 - `src/main.rs`: config loading (`.env`), the `Data` struct, the admin check (`is_admin` / `member_is_admin`), `/adminrole`, event dispatch, error handling, the shared `EmbedModal` editor and `EMBED_COLOR`.
 - `src/truthnuke.rs`: `/truthnuke` (public) and `/truthnuke-gifs` (add, remove, list; admin-only).
-- `src/roles.rs`: `/reactrole` (panel, editpanel, add, remove, list), reaction add/remove handling, review threads and their buttons, `/keep`, and the review-thread cleanup loop.
+- `src/roles.rs`: `/reactrole` (panel, editpanel, deletepanel, add, remove, list), reaction add/remove handling, review threads and their buttons, `/keep`, and the review-thread cleanup loop.
 - `src/webhook.rs`: `/webhook` (post, edit, list, delete).
 - `src/db.rs`: the schema (`CREATE TABLE IF NOT EXISTS` in `Db::open`) and every query. SQL lives only here.
 
@@ -20,7 +20,7 @@ cargo build && cargo clippy --all-targets && cargo test   # keep clippy at zero 
 cargo fmt
 cargo run --release                                      # needs DISCORD_TOKEN in .env
 ```
-The live bot runs as `cargo run --release` in a tmux pane. The session name changes, so find the pane with `tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{pane_current_command}'` (look for `target/release/bluscreenbot`). To restart it after a change: `cargo build --release`, then `tmux send-keys -t <pane> C-c` followed by `tmux send-keys -t <pane> 'cargo run --release' Enter`, then check the pane shows "Logged in as". Commands are registered globally on startup.
+Commands are registered globally on startup.
 
 ## Conventions
 - Keep it small: a few files, no new crates for things a few lines can do, and no abstractions with a single use. Mark deliberate shortcuts with a `// ponytail:` comment that names the limit and how to lift it.

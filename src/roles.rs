@@ -146,7 +146,7 @@ fn review_panel(
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("panel", "editpanel", "add", "remove", "list"),
+    subcommands("panel", "editpanel", "deletepanel", "add", "remove", "list"),
     subcommand_required
 )]
 pub async fn reactrole(_: Context<'_>) -> Result<(), Error> {
@@ -192,6 +192,25 @@ async fn editpanel(
     let embed = form.to_embed().field("Roles", roles_field(&roles), false);
     message.edit(ctx, EditMessage::new().embed(embed)).await?;
     reply(ctx, format!("Updated {}", message.link())).await
+}
+
+/// Delete a role-picker panel and all of its reaction roles
+#[poise::command(slash_command, guild_only, check = "is_admin")]
+async fn deletepanel(
+    ctx: Context<'_>,
+    #[description = "Panel message link (or ID if in this channel)"] message: serenity::Message,
+) -> Result<(), Error> {
+    if message.author.id != ctx.cache().current_user().id || message.embeds.is_empty() {
+        return reply(ctx, "That isn't a role panel posted by this bot.").await;
+    }
+    // Message first: if Discord refuses, the panel keeps working instead of losing its roles.
+    message.delete(ctx).await?;
+    let removed = ctx.data().db.remove_message_roles(message.id.get())?;
+    reply(
+        ctx,
+        format!("Deleted the panel and its {removed} reaction role(s). Members keep roles they already have."),
+    )
+    .await
 }
 
 /// Give a role when someone reacts to a message with an emoji

@@ -31,6 +31,7 @@ Admin-only (Admins = Discord Administrators + roles added with `/adminrole add`)
 - `/reactrole panel channel`: opens an editor and posts a role-picker embed. Its "Roles"
   list updates itself as you add/remove roles on it.
 - `/reactrole editpanel message`: opens the editor prefilled with a panel's title and text.
+- `/reactrole deletepanel message`: deletes a panel and all of its reaction roles.
 - `/reactrole add message emoji role review [ping_role]`: `review:true` opens a private
   thread with the user, pings `ping_role`, and shows Approve/Deny buttons.
 - `/reactrole remove message emoji`, `/reactrole list`
