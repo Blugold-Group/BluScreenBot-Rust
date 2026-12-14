@@ -9,7 +9,8 @@ cp .env.example .env && chmod 600 .env   # then put your token in .env
 cargo run --release
 ```
 
-`.env` is read from the directory you run the bot in and is gitignored. `DATABASE_PATH` defaults to `bot.db`.
+`.env` is read from the directory you run the bot in and is gitignored. `DATABASE_PATH` defaults to `bot.db`. Downloaded Tenor GIFs are cached in `GIF_CACHE_DIR`
+(default `gif_cache/`); deleting that folder is safe, GIFs are just re-downloaded.
 
 ## Discord setup
 
@@ -37,7 +38,8 @@ Admin-only (Admins = Discord Administrators + roles added with `/adminrole add`)
 - `/reactrole remove message emoji`, `/reactrole list`
 - `/truthnuke-gifs add url`: adds a GIF URL (e.g. a Tenor, Giphy, or direct `.gif` link) to
   the server's `/truthnuke` pool and prints its `#id`.
-- `/truthnuke-gifs list`: lists every saved GIF with its `#id` and link (only visible to you).
+- `/truthnuke-gifs list`: a paged embed of saved GIFs with each one's `#id`, link, and who added
+  it, with Prev/Next buttons (only visible to you).
 - `/truthnuke-gifs remove gif`: removes a saved GIF by its `#id` (e.g. `#3` or `3`) or by URL.
 - `/webhook post name channel [username] [avatar_url]`: opens an editor, posts an embed via webhook.
 - `/webhook edit name`: opens the editor prefilled; updates the same message.

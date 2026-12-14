@@ -11,6 +11,8 @@ pub struct Data {
     /// Serializes review-thread changes so concurrent reactions/clicks can't race.
     // ponytail: one lock for all users; per-user locks if review traffic ever gets heavy.
     pub review_lock: tokio::sync::Mutex<()>,
+    /// Where downloaded Tenor GIFs are kept so /truthnuke doesn't refetch them.
+    pub gif_cache: std::path::PathBuf,
 }
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Context<'a> = poise::Context<'a, Data, Error>;
@@ -157,7 +159,13 @@ async fn handle_event(
         }
         serenity::FullEvent::InteractionCreate {
             interaction: serenity::Interaction::Component(i),
-        } => roles::on_button(ctx, data, i).await,
+        } => {
+            if i.data.custom_id.starts_with("tn:") {
+                truthnuke::on_button(ctx, data, i).await
+            } else {
+                roles::on_button(ctx, data, i).await
+            }
+        }
         _ => Ok(()),
     }
 }
@@ -199,6 +207,10 @@ async fn main() {
     let token = config("DISCORD_TOKEN").expect("set DISCORD_TOKEN in .env");
     let db_path = config("DATABASE_PATH").unwrap_or_else(|| "bot.db".into());
     let db = db::Db::open(&db_path).expect("open database");
+    let gif_cache: std::path::PathBuf = config("GIF_CACHE_DIR")
+        .unwrap_or_else(|| "gif_cache".into())
+        .into();
+    std::fs::create_dir_all(&gif_cache).expect("create GIF cache dir");
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
@@ -224,6 +236,7 @@ async fn main() {
                 Ok(Data {
                     db,
                     review_lock: Default::default(),
+                    gif_cache,
                 })
             })
         })

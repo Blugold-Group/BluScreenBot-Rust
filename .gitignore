@@ -1,3 +1,4 @@
 /target
 bot.db
+gif_cache/
 .env

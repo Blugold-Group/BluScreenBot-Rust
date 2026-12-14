@@ -1,10 +1,13 @@
-use crate::{Context, Error, guild, is_admin, reply};
-use poise::serenity_prelude::{self as serenity, CreateAllowedMentions, CreateAttachment};
-use std::fmt::Write;
+use crate::{Context, Data, EMBED_COLOR, Error, guild, is_admin, reply};
+use poise::serenity_prelude::{
+    self as serenity, ButtonStyle, CreateActionRow, CreateAllowedMentions, CreateAttachment,
+    CreateButton, CreateEmbed, CreateEmbedFooter, CreateInteractionResponse,
+    CreateInteractionResponseMessage,
+};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_URL_LEN: usize = 1800;
-const MAX_MESSAGE_LEN: usize = 2000;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 // ponytail: assumes Discord's 10 MiB unboosted upload limit; larger Tenor GIFs fall back to the direct URL.
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
@@ -215,6 +218,62 @@ async fn fetch_tenor_media(http: &serenity::Http, url: &str) -> Result<TenorMedi
     })
 }
 
+// --- local cache of downloaded Tenor GIFs ---
+// Files are `<16 hex digit hash of the stored URL>-<name>.<ext>` in `Data.gif_cache`.
+// ponytail: never pruned except on /truthnuke-gifs remove; each file is ≤10 MiB.
+
+/// FNV-1a: a stable hash (std's DefaultHasher may change between Rust releases).
+fn url_hash(url: &str) -> String {
+    let h = url.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{h:016x}")
+}
+
+async fn find_cached(dir: &Path, url: &str) -> Option<PathBuf> {
+    let prefix = format!("{}-", url_hash(url));
+    let mut entries = tokio::fs::read_dir(dir).await.ok()?;
+    while let Ok(Some(e)) = entries.next_entry().await {
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            return Some(e.path());
+        }
+    }
+    None
+}
+
+async fn load_cached(dir: &Path, url: &str) -> Option<CreateAttachment> {
+    let path = find_cached(dir, url).await?;
+    let data = tokio::fs::read(&path).await.ok()?;
+    if media_extension(&data).is_none() {
+        let _ = tokio::fs::remove_file(&path).await; // corrupt; refetch next time
+        return None;
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let filename = name.split_once('-').map_or("truthnuke.gif", |(_, n)| n);
+    Some(CreateAttachment::bytes(data, filename.to_string()))
+}
+
+/// Write via a temp file + rename so a crash never leaves a half-written GIF behind.
+async fn store_cached(dir: &Path, url: &str, file: &CreateAttachment, tmp_tag: u64) {
+    let tmp = dir.join(format!(".{tmp_tag}.tmp")); // dot-prefixed: never matches a hash prefix
+    let dest = dir.join(format!("{}-{}", url_hash(url), file.filename));
+    let result = async {
+        tokio::fs::write(&tmp, &file.data).await?;
+        tokio::fs::rename(&tmp, &dest).await
+    }
+    .await;
+    if let Err(e) = result {
+        eprintln!("truthnuke: couldn't cache GIF for {url}: {e}");
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+}
+
+async fn evict_cached(dir: &Path, url: &str) {
+    if let Some(path) = find_cached(dir, url).await {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum RemoveTarget<'a> {
     Id(i64),
@@ -233,37 +292,97 @@ fn parse_remove_target(input: &str) -> RemoveTarget<'_> {
     RemoveTarget::Url(url)
 }
 
-/// Format the stored GIFs for `/truthnuke-gifs list`, fitting within Discord's 2000-char limit.
-// ponytail: truncates past 2000 chars; paginate with buttons if a server collects dozens of GIFs.
-fn format_gif_list(rows: &[(i64, String)]) -> String {
+// Each list page is one embed; Discord caps embed descriptions at 4096 chars.
+const PAGE_ROWS: usize = 10;
+const PAGE_CHARS: usize = 4000;
+
+/// Split the stored GIFs into embed-description pages of at most PAGE_ROWS rows / PAGE_CHARS.
+fn gif_pages(rows: &[(i64, String, Option<u64>)]) -> Vec<String> {
+    let mut pages = vec![String::new()];
+    let mut count = 0;
+    for (id, url, added_by) in rows {
+        let who = added_by.map_or("unknown".to_string(), |u| format!("<@{u}>"));
+        let line = format!("**#{id}** · {url}\nadded by {who}");
+        let page = pages.last_mut().unwrap();
+        if count == PAGE_ROWS || (!page.is_empty() && page.len() + 2 + line.len() > PAGE_CHARS) {
+            pages.push(String::new());
+            count = 0;
+        }
+        let page = pages.last_mut().unwrap();
+        if !page.is_empty() {
+            page.push_str("\n\n");
+        }
+        page.push_str(&line);
+        count += 1;
+    }
+    pages
+}
+
+/// Page `page` of the GIF list as an embed plus prev/next buttons. Buttons carry the target
+/// page in their id (`tn:list:<page>`), so they keep working after a restart.
+fn list_view(
+    rows: &[(i64, String, Option<u64>)],
+    page: usize,
+) -> (CreateEmbed, Vec<CreateActionRow>) {
     if rows.is_empty() {
-        return "No truthnuke GIFs yet. Add one with `/truthnuke-gifs add`.".into();
+        let embed = CreateEmbed::new()
+            .title("Truthnuke GIFs")
+            .description("No truthnuke GIFs yet. Add one with `/truthnuke-gifs add`.")
+            .color(EMBED_COLOR);
+        return (embed, vec![]);
     }
-    let mut out = String::new();
-    for (i, (id, url)) in rows.iter().enumerate() {
-        let line = format!("#{id} — <{url}>");
-        let remaining = rows.len() - i - 1;
-        let sep_len = usize::from(!out.is_empty());
-        // Reserve room for a trailing summary line if any rows follow this one.
-        let suffix_reserve = if remaining > 0 {
-            format!("\n… and {remaining} more.").len()
-        } else {
-            0
-        };
-        if out.len() + sep_len + line.len() + suffix_reserve > MAX_MESSAGE_LEN {
-            let skipped = rows.len() - i;
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            let _ = write!(out, "… and {skipped} more.");
-            break;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&line);
+    let pages = gif_pages(rows);
+    let page = page.min(pages.len() - 1);
+    let embed = CreateEmbed::new()
+        .title("Truthnuke GIFs")
+        .description(&pages[page])
+        .footer(CreateEmbedFooter::new(format!(
+            "Page {} of {} · {} GIFs",
+            page + 1,
+            pages.len(),
+            rows.len()
+        )))
+        .color(EMBED_COLOR);
+    if pages.len() == 1 {
+        return (embed, vec![]);
     }
-    out
+    let buttons = CreateActionRow::Buttons(vec![
+        CreateButton::new(format!("tn:list:{}", page.saturating_sub(1)))
+            .label("◀ Prev")
+            .style(ButtonStyle::Secondary)
+            .disabled(page == 0),
+        CreateButton::new(format!("tn:list:{}", page + 1))
+            .label("Next ▶")
+            .style(ButtonStyle::Secondary)
+            .disabled(page + 1 >= pages.len()),
+    ]);
+    (embed, vec![buttons])
+}
+
+/// Prev/next clicks on a `/truthnuke-gifs list` embed. The list is ephemeral, so only the admin
+/// who ran the command can click; the page is re-read from the DB so it's always current.
+pub async fn on_button(
+    ctx: &serenity::Context,
+    data: &Data,
+    i: &serenity::ComponentInteraction,
+) -> Result<(), Error> {
+    let (Some(page), Some(guild_id)) = (
+        i.data
+            .custom_id
+            .strip_prefix("tn:list:")
+            .and_then(|p| p.parse::<usize>().ok()),
+        i.guild_id,
+    ) else {
+        return Ok(());
+    };
+    let rows = data.db.list_truthnuke_gifs(guild_id.get())?;
+    let (embed, components) = list_view(&rows, page);
+    let msg = CreateInteractionResponseMessage::new()
+        .embed(embed)
+        .components(components);
+    i.create_response(ctx, CreateInteractionResponse::UpdateMessage(msg))
+        .await?;
+    Ok(())
 }
 
 /// Drop a random truthnuke GIF in the chat
@@ -275,7 +394,21 @@ pub async fn truthnuke(ctx: Context<'_>) -> Result<(), Error> {
     if is_tenor_url(&url) {
         // Fetching and uploading a GIF can exceed Discord's 3-second initial response window.
         ctx.defer().await?;
-        let fallback = match fetch_tenor_media(ctx.http(), &url).await {
+        let cache = &ctx.data().gif_cache;
+        let media = match load_cached(cache, &url).await {
+            Some(file) => Ok(TenorMedia::Attachment {
+                file,
+                fallback_url: url.clone(),
+            }),
+            None => {
+                let media = fetch_tenor_media(ctx.http(), &url).await;
+                if let Ok(TenorMedia::Attachment { file, .. }) = &media {
+                    store_cached(cache, &url, file, ctx.id()).await;
+                }
+                media
+            }
+        };
+        let fallback = match media {
             Ok(TenorMedia::Attachment { file, fallback_url }) => {
                 match ctx
                     .send(
@@ -340,7 +473,11 @@ async fn add(
         )
         .await;
     };
-    match ctx.data().db.add_truthnuke_gif(guild(ctx), url)? {
+    match ctx
+        .data()
+        .db
+        .add_truthnuke_gif(guild(ctx), url, ctx.author().id.get())?
+    {
         Some(id) => reply(ctx, format!("Added truthnuke GIF #{id}: <{url}>")).await,
         None => reply(ctx, "That GIF is already in the list.").await,
     }
@@ -355,7 +492,10 @@ async fn remove(
     let g = guild(ctx);
     match parse_remove_target(&gif) {
         RemoveTarget::Id(id) => match ctx.data().db.remove_truthnuke_gif_by_id(g, id)? {
-            Some(url) => reply(ctx, format!("Removed #{id} (<{url}>).")).await,
+            Some(url) => {
+                evict_cached(&ctx.data().gif_cache, &url).await;
+                reply(ctx, format!("Removed #{id} (<{url}>).")).await
+            }
             None => reply(
                 ctx,
                 format!(
@@ -365,7 +505,10 @@ async fn remove(
             .await,
         },
         RemoveTarget::Url(url) => match ctx.data().db.remove_truthnuke_gif_by_url(g, url)? {
-            Some(id) => reply(ctx, format!("Removed #{id} (<{url}>).")).await,
+            Some(id) => {
+                evict_cached(&ctx.data().gif_cache, url).await;
+                reply(ctx, format!("Removed #{id} (<{url}>).")).await
+            }
             None => {
                 reply(
                     ctx,
@@ -381,7 +524,15 @@ async fn remove(
 #[poise::command(slash_command, guild_only, check = "is_admin")]
 async fn list(ctx: Context<'_>) -> Result<(), Error> {
     let rows = ctx.data().db.list_truthnuke_gifs(guild(ctx))?;
-    reply(ctx, format_gif_list(&rows)).await
+    let (embed, components) = list_view(&rows, 0);
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(embed)
+            .components(components)
+            .ephemeral(true),
+    )
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -429,23 +580,70 @@ mod tests {
     }
 
     #[test]
-    fn gif_list_formatting_and_truncation() {
-        assert!(format_gif_list(&[]).contains("/truthnuke-gifs add"));
-        let rows = vec![
-            (1, "https://tenor.com/view/a-1".into()),
-            (2, "https://tenor.com/view/b-2".into()),
-        ];
+    fn gif_list_pages() {
+        assert!(list_view(&[], 0).1.is_empty()); // empty list: no buttons
+
+        let rows: Vec<(i64, String, Option<u64>)> = (1..=25)
+            .map(|i| (i, format!("https://tenor.com/view/nuke-{i}"), Some(9)))
+            .collect();
+        let pages = gif_pages(&rows);
+        assert_eq!(pages.len(), 3); // 10 + 10 + 5
+        assert!(pages[0].starts_with("**#1** · https://tenor.com/view/nuke-1\nadded by <@9>"));
+        assert!(pages[2].contains("#25") && !pages[2].contains("#20 "));
+
+        // Long URLs split by size, never past the embed limit.
+        let long: Vec<(i64, String, Option<u64>)> = (1..=5)
+            .map(|i| (i, format!("https://a.com/{}", "x".repeat(1700)), None))
+            .collect();
+        let pages = gif_pages(&long);
+        assert!(pages.len() >= 3 && pages.iter().all(|p| p.len() <= PAGE_CHARS));
+        assert!(pages[0].contains("added by unknown"));
+
+        // Out-of-range page clamps to the last one; single page has no buttons.
+        assert_eq!(list_view(&rows, 99).1.len(), 1);
+        assert!(list_view(&rows[..3], 0).1.is_empty());
+    }
+
+    #[test]
+    fn url_hash_is_stable() {
+        // Pinned values: cache filenames must not change between builds.
+        assert_eq!(url_hash(""), "cbf29ce484222325");
+        assert_eq!(url_hash("a"), "af63dc4c8601ec8c");
+        assert_ne!(
+            url_hash("https://tenor.com/a"),
+            url_hash("https://tenor.com/b")
+        );
+    }
+
+    #[tokio::test]
+    async fn gif_cache_round_trip() {
+        let dir = std::env::temp_dir().join(format!("bsb-gifcache-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let url = "https://tenor.com/view/nuke-1";
+        assert!(load_cached(&dir, url).await.is_none());
+
+        let gif = CreateAttachment::bytes(b"GIF89a-data".to_vec(), "nuke.gif");
+        store_cached(&dir, url, &gif, 1).await;
+        let hit = load_cached(&dir, url).await.unwrap();
         assert_eq!(
-            format_gif_list(&rows),
-            "#1 — <https://tenor.com/view/a-1>\n#2 — <https://tenor.com/view/b-2>"
+            (hit.data.as_slice(), hit.filename.as_str()),
+            (&b"GIF89a-data"[..], "nuke.gif")
+        );
+        assert!(
+            load_cached(&dir, "https://tenor.com/view/other")
+                .await
+                .is_none()
         );
 
-        let many: Vec<(i64, String)> = (1..=100)
-            .map(|i| (i, format!("https://tenor.com/view/truth-nuke-{i:04}")))
-            .collect();
-        let text = format_gif_list(&many);
-        assert!(text.len() <= MAX_MESSAGE_LEN);
-        assert!(text.contains("… and "));
+        evict_cached(&dir, url).await;
+        assert!(load_cached(&dir, url).await.is_none());
+
+        // A non-media file is treated as corrupt and dropped.
+        let bad = CreateAttachment::bytes(b"<html>".to_vec(), "nuke.gif");
+        store_cached(&dir, url, &bad, 2).await;
+        assert!(load_cached(&dir, url).await.is_none());
+        assert!(find_cached(&dir, url).await.is_none());
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
     #[test]

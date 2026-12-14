@@ -52,9 +52,11 @@ impl Db {
                 PRIMARY KEY(guild_id, user_id, role_id));
              CREATE TABLE IF NOT EXISTS truthnuke_gifs(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL, url TEXT NOT NULL,
+                guild_id INTEGER NOT NULL, url TEXT NOT NULL, added_by INTEGER,
                 UNIQUE(guild_id, url));",
         )?;
+        // Older databases predate `added_by`. Errors only when the column already exists.
+        let _ = conn.execute("ALTER TABLE truthnuke_gifs ADD COLUMN added_by INTEGER", []);
         // One-time migration from per-role review rows, so open requests survive the upgrade.
         // Errors only when there's nothing to migrate (table already gone), so ignore them.
         let _ = conn.execute_batch(
@@ -380,11 +382,12 @@ impl Db {
     // --- truthnuke gifs ---
 
     /// Returns the new GIF's id, or `None` if that URL is already stored for the guild.
-    pub fn add_truthnuke_gif(&self, guild: u64, url: &str) -> Result<Option<i64>> {
+    pub fn add_truthnuke_gif(&self, guild: u64, url: &str, added_by: u64) -> Result<Option<i64>> {
         self.conn()
             .query_row(
-                "INSERT OR IGNORE INTO truthnuke_gifs (guild_id, url) VALUES (?1, ?2) RETURNING id",
-                params![s(guild), url],
+                "INSERT OR IGNORE INTO truthnuke_gifs (guild_id, url, added_by)
+                 VALUES (?1, ?2, ?3) RETURNING id",
+                params![s(guild), url, s(added_by)],
                 |r| r.get(0),
             )
             .optional()
@@ -412,13 +415,21 @@ impl Db {
             .optional()
     }
 
-    /// (id, url) for a guild, oldest first.
-    pub fn list_truthnuke_gifs(&self, guild: u64) -> Result<Vec<(i64, String)>> {
+    /// (id, url, added_by) for a guild, oldest first. `added_by` is None for GIFs added
+    /// before it was tracked.
+    pub fn list_truthnuke_gifs(&self, guild: u64) -> Result<Vec<(i64, String, Option<u64>)>> {
         let conn = self.conn();
-        let mut stmt =
-            conn.prepare("SELECT id, url FROM truthnuke_gifs WHERE guild_id = ?1 ORDER BY id")?;
-        stmt.query_map([s(guild)], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect()
+        let mut stmt = conn.prepare(
+            "SELECT id, url, added_by FROM truthnuke_gifs WHERE guild_id = ?1 ORDER BY id",
+        )?;
+        stmt.query_map([s(guild)], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<i64>>(2)?.map(|v| v as u64),
+            ))
+        })?
+        .collect()
     }
 
     pub fn random_truthnuke_gif(&self, guild: u64) -> Result<Option<String>> {
@@ -435,6 +446,31 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adds_added_by_to_old_truthnuke_table() {
+        let path = std::env::temp_dir().join(format!("bsb-tn-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE truthnuke_gifs(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 guild_id INTEGER NOT NULL, url TEXT NOT NULL, UNIQUE(guild_id, url));
+                 INSERT INTO truthnuke_gifs (guild_id, url) VALUES (1, 'https://a.com/x.gif');",
+            )
+            .unwrap();
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            db.list_truthnuke_gifs(1).unwrap(),
+            vec![(1, "https://a.com/x.gif".into(), None)]
+        );
+        db.add_truthnuke_gif(1, "https://a.com/y.gif", 7).unwrap();
+        drop(db);
+        let db = Db::open(path.to_str().unwrap()).unwrap(); // rerun is safe
+        assert_eq!(db.list_truthnuke_gifs(1).unwrap()[1].2, Some(7));
+        drop(db);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn migrates_old_pending_reviews() {
@@ -530,28 +566,32 @@ mod tests {
         assert_eq!(db.random_truthnuke_gif(1).unwrap(), None);
         assert!(db.list_truthnuke_gifs(1).unwrap().is_empty());
         let id1 = db
-            .add_truthnuke_gif(1, "https://tenor.com/view/one-1")
+            .add_truthnuke_gif(1, "https://tenor.com/view/one-1", 5)
             .unwrap()
             .unwrap();
         assert_eq!(
-            db.add_truthnuke_gif(1, "https://tenor.com/view/one-1")
+            db.add_truthnuke_gif(1, "https://tenor.com/view/one-1", 5)
                 .unwrap(),
             None
         ); // duplicate in same guild
         let id2 = db
-            .add_truthnuke_gif(1, "https://tenor.com/view/two-2")
+            .add_truthnuke_gif(1, "https://tenor.com/view/two-2", u64::MAX - 1)
             .unwrap()
             .unwrap();
         assert!(id2 > id1);
         let other = db
-            .add_truthnuke_gif(2, "https://tenor.com/view/one-1")
+            .add_truthnuke_gif(2, "https://tenor.com/view/one-1", 5)
             .unwrap()
             .unwrap(); // separate guild
         assert_eq!(
             db.list_truthnuke_gifs(1).unwrap(),
             vec![
-                (id1, "https://tenor.com/view/one-1".into()),
-                (id2, "https://tenor.com/view/two-2".into()),
+                (id1, "https://tenor.com/view/one-1".into(), Some(5)),
+                (
+                    id2,
+                    "https://tenor.com/view/two-2".into(),
+                    Some(u64::MAX - 1)
+                ),
             ]
         );
         let picked = db.random_truthnuke_gif(1).unwrap().unwrap();
