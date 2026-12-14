@@ -16,7 +16,7 @@ cargo run --release
 1. Developer Portal → your app → Bot: copy the token. No privileged intents needed.
 2. Invite with scopes `bot applications.commands` and permissions:
    Manage Roles, Manage Webhooks, Manage Messages, Manage Threads, Create Private Threads,
-   Send Messages, Send Messages in Threads, Embed Links, Add Reactions, Read Message History,
+   Send Messages, Send Messages in Threads, Embed Links, Attach Files, Add Reactions, Read Message History,
    Mention @everyone/@here/All Roles (or make each ping role mentionable).
 3. Drag the bot's role **above** every role it should hand out.
 
