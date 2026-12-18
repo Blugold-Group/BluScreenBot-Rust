@@ -182,6 +182,43 @@ fn config(key: &str) -> Option<String> {
     })
 }
 
+/// Milliseconds since Discord created the snowflake `id` (its creation time is in the id).
+fn snowflake_age_ms(id: u64) -> u64 {
+    let created = (id >> 22) + 1_420_070_400_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    now.saturating_sub(created)
+}
+
+/// Diagnostic: Discord gives a command 3 s to get its first reply. Log commands that reached
+/// us late, so a timeout can be pinned on delivery (gateway/network) rather than our code.
+/// Assumes the host clock is NTP-synced; a skewed clock shows up as a constant offset.
+async fn log_late_delivery(ctx: Context<'_>) {
+    let age = snowflake_age_ms(ctx.id());
+    if age > 1500 {
+        eprintln!(
+            "/{} reached the bot {age} ms after it was sent (Discord allows 3000 ms to reply)",
+            ctx.command().qualified_name
+        );
+    }
+}
+
+/// Keep a connection to Discord's API open. reqwest drops connections idle for 90 s, so
+/// after a quiet spell the next command's first reply had to redo DNS + TCP + TLS before it
+/// could answer. On a slow host that can exceed Discord's 3 s reply window, which is why
+/// the first command after a while timed out and an immediate retry worked.
+async fn keep_http_warm(http: std::sync::Arc<serenity::Http>) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+    loop {
+        tick.tick().await;
+        if let Err(e) = http.get_gateway().await {
+            eprintln!("keep-warm request failed: {e}");
+        }
+    }
+}
+
 async fn on_error(err: poise::FrameworkError<'_, Data, Error>) {
     match err {
         poise::FrameworkError::CommandCheckFailed {
@@ -190,7 +227,11 @@ async fn on_error(err: poise::FrameworkError<'_, Data, Error>) {
             let _ = reply(ctx, "You need a bot admin role to use this.").await;
         }
         poise::FrameworkError::Command { error, ctx, .. } => {
-            eprintln!("/{} failed: {error}", ctx.command().qualified_name);
+            eprintln!(
+                "/{} failed {} ms after it was sent: {error}",
+                ctx.command().qualified_name,
+                snowflake_age_ms(ctx.id())
+            );
             let _ = reply(ctx, format!("Something went wrong: {error}")).await;
         }
         poise::FrameworkError::EventHandler { error, .. } => eprintln!("event handler: {error}"),
@@ -226,6 +267,7 @@ async fn main() {
                 Box::pin(handle_event(fw.serenity_context, event, fw.user_data))
             },
             on_error: |err| Box::pin(on_error(err)),
+            pre_command: |ctx| Box::pin(log_late_delivery(ctx)),
             ..Default::default()
         })
         .setup(|ctx, ready, framework| {
@@ -233,6 +275,7 @@ async fn main() {
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
                 println!("Logged in as {}", ready.user.name);
                 tokio::spawn(roles::cleanup_loop(ctx.http.clone(), db.clone()));
+                tokio::spawn(keep_http_warm(ctx.http.clone()));
                 Ok(Data {
                     db,
                     review_lock: Default::default(),
@@ -251,4 +294,19 @@ async fn main() {
         .start()
         .await
         .expect("run client");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn snowflake_age() {
+        // Discord's documented example snowflake was created at 2016-04-30T11:18:25.796Z.
+        let age = super::snowflake_age_ms(175_928_847_299_117_063);
+        let expected = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            - 1_462_015_105_796;
+        assert!(age.abs_diff(expected) < 1000);
+    }
 }

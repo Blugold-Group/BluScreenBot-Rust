@@ -38,6 +38,7 @@ Commands are registered globally on startup.
 - **Thread cleanup:** after a decision the thread is deleted an hour later by `cleanup_loop` (runs every minute; state in `thread_deletions`). At the 30-minute mark it posts a warning if anyone spoke after the decision. `/keep` cancels the deletion. Threads are deliberately not locked, so the requester can reply.
 - **Role order:** Administrator does not let the bot assign roles above its own highest role. Role failures are shown to the reviewer rather than dropped.
 - **Pop-up editors:** `EmbedModal::ask` must be the first response to a command. Do any slow work after it, or keep work before it under Discord's 3-second limit.
+- **Keep-warm request:** `keep_http_warm` in `main.rs` calls Discord's API every 60 s so the HTTP connection never sits idle past reqwest's 90 s pool timeout. Without it, the first command after a quiet spell redid DNS + TCP + TLS and could miss Discord's 3 s reply window. `pre_command` logs commands that arrive more than 1.5 s after they were sent.
 - **Tenor GIF cache:** `/truthnuke` keeps downloaded Tenor GIFs in `Data.gif_cache` (`GIF_CACHE_DIR`, default `gif_cache/`), named by a stable FNV hash of the stored URL. `/truthnuke-gifs remove` evicts the file. Don't swap the hash for `DefaultHasher`, whose output can change between Rust releases.
 - **Role-picker panels:** these are bot-authored embeds whose "Roles" field is rebuilt from the database by `refresh_panel` after each `/reactrole add` or `remove`.
 
